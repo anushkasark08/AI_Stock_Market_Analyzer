@@ -325,7 +325,7 @@ class SparkPreprocessor:
         )
 
 
-        print(f"  ✅ Created Daily_Return and Sharpe_Ratio columns")
+        print(f"   Created Daily_Return and Sharpe_Ratio columns")
         return df
 
     def handle_missing_values(self, df):
@@ -388,7 +388,7 @@ class SparkPreprocessor:
         )
 
 
-        print(f"✅ Saved processed data to {output_path}")
+        print(f" Saved processed data to {output_path}")
 
 
 def run_preprocessing(spark=None):
@@ -452,7 +452,7 @@ def run_preprocessing(spark=None):
     print("\nFinal columns:")
     print(df.columns)
 
-    print("\n✅ Preprocessing complete")
+    print("\n Preprocessing complete")
 
     return df
 

@@ -51,7 +51,7 @@ The `config/config.py` file has been patched to automatically configure the `HAD
 
 ## 4. Execution Pipeline
 
-To avoid `UnicodeEncodeError` crashes on standard Windows consoles (which use `cp1252` encoding by default) when printing emojis (like ✅), execute the pipeline with the `PYTHONUTF8="1"` environment variable.
+To avoid `UnicodeEncodeError` crashes on standard Windows consoles (which use `cp1252` encoding by default) when printing emojis (like ), execute the pipeline with the `PYTHONUTF8="1"` environment variable.
 
 Run the pipeline in this exact order:
 

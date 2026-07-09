@@ -154,13 +154,13 @@ AI FINANCIAL ANALYSIS PLATFORM
                 if status != 0:
 
                     print(
-                        f"\n❌ Failed: {cmd}"
+                        f"\n Failed: {cmd}"
                     )
 
                     return
 
             print(
-                "\n✓ Pipeline complete"
+                "\n Pipeline complete"
             )
 
 
@@ -195,6 +195,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\n\nInterrupted by user")
     except Exception as e:
-        print(f"\n❌ Error: {e}")
+        print(f"\n Error: {e}")
         import traceback
         traceback.print_exc()

@@ -117,7 +117,7 @@ def validate_config():
     assert GBT_MAX_ITER > 0
     assert len(DEFAULT_TICKERS) > 0
 
-    print("✅ Configuration validated")
+    print(" Configuration validated")
 
 
 if __name__ == "__main__":
