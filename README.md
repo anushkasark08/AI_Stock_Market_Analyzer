@@ -1,4 +1,4 @@
-# End-to-End AI Financial Forecasting Platform
+# AI Stock Market Analyzer Platform
 
 > **An end-to-end data engineering and machine learning system for stock market analysis, forecasting, and investment classification. Built with PySpark, Spark MLlib, SQLite, scikit-learn, and Streamlit.**
 
