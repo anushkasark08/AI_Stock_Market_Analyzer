@@ -1,0 +1,18 @@
+venv/
+__pycache__/
+*.pyc
+
+data/models/
+data/stock_data/
+data/*.db
+data/*.parquet
+
+.DS_Store
+.idea/
+.vscode/
+
+*.log
+
+# Windows specific additions
+hadoop/
+.pytest_cache/
