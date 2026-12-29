@@ -2,6 +2,8 @@
 
 > **An end-to-end data engineering and machine learning platform for historical stock analysis, 7-day price forecasting, and investment potential classification. Built with PySpark, Spark MLlib, scikit-learn, SQLite, and Streamlit.**
 
+🚀 **Live Dashboard:** [Explore AI Stock Market Analyzer](https://aistockmarketanalyzer-smbzskubftxpsekhkbx4v.streamlit.app/)
+
 ---
 
 ## 1. Project Overview
@@ -22,30 +24,30 @@ Yahoo Finance (yfinance)
         |
         v
 data_collection/stock_downloader.py
-  -> Validates OHLCV quality & exports per-ticker CSVs
+ -> Validates OHLCV quality & exports per-ticker CSVs
         |
         v
 preprocessing/spark_preprocessor.py
-  -> PySpark Window ETL: MA(7, 30, 90), RSI(14), 30D Volatility, Daily Return, Sharpe Ratio
-  -> Writes partitioned Parquet (data/processed_stocks.parquet)
+ -> PySpark Window ETL: MA(7, 30, 90), RSI(14), 30D Volatility, Daily Return, Sharpe Ratio
+ -> Writes partitioned Parquet (data/processed_stocks.parquet)
         |
         +---------------------------------------------+
         |                                             |
         v                                             v
 sql_interface/database_manager.py        ml_models/spark_gbt_forecaster.py
-  -> Persists stock_data to SQLite         -> Trains GBTRegressor (162 scale-invariant features)
-  -> Preserves PK & indexes                -> Saves 7-day forecasts, backtests & metrics to SQLite
-                                                      |
-                                                      v
-                                         ml_models/investment_classifier.py
-                                           -> Trains RandomForestClassifier on stationary features
-                                           -> Saves investment_classifier.pkl & metrics to SQLite
+ -> Persists stock_data to SQLite         -> Trains GBTRegressor (162 scale-invariant features)
+ -> Preserves PK & indexes                -> Saves 7-day forecasts, backtests & metrics to SQLite
+                                                     |
+                                                     v
+                                        ml_models/investment_classifier.py
+                                          -> Trains RandomForestClassifier on stationary features
+                                          -> Saves investment_classifier.pkl & metrics to SQLite
         |
         +---------------------------------------------+
         |                                             |
         v                                             v
 chatbot/ai_prediction_chatbot.py         dashboard/dashboard_app.py
-  -> Natural-language CLI queries          -> Cached Streamlit + Plotly UI (no Spark on reruns)
+ -> Natural-language CLI queries          -> Cached Streamlit + Plotly UI (no Spark on reruns)
 ```
 
 ---
@@ -90,6 +92,7 @@ AI_Stock_Market_Analyzer/
 Both models are evaluated strictly on out-of-sample chronological test splits per ticker (zero random-split leakage). Metrics are persisted in SQLite (`model_metrics`) and displayed live in the dashboard.
 
 ### Spark MLlib `GBTRegressor` (7-Day Multi-Horizon Forecaster)
+
 - **Test R²:** `0.9701` (Validation R²: `0.9796`)
 - **Test RMSE:** `$15.26`
 - **Test MAE:** `$10.70`
@@ -97,6 +100,7 @@ Both models are evaluated strictly on out-of-sample chronological test splits pe
 - **Split Sizes:** `42,875` train / `5,075` validation / `5,495` test rows
 
 ### Scikit-learn `RandomForestClassifier` (Investment Potential)
+
 - **Test Accuracy:** `92.21%`
 - **Weighted F1 Score:** `0.9228`
 - **Weighted Precision:** `0.9241`
@@ -108,11 +112,13 @@ Both models are evaluated strictly on out-of-sample chronological test splits pe
 ## 5. Local Execution (Windows)
 
 ### Prerequisites
+
 - Python `3.12+`
 - Java JDK `11+` (required only for running the offline PySpark ETL and `GBTRegressor` training)
 - Hadoop `winutils.exe` & `hadoop.dll` in `hadoop/bin/` (see [WINDOWS_SETUP_GUIDE.md](WINDOWS_SETUP_GUIDE.md))
 
 ### Setup & Run
+
 ```powershell
 python -m venv venv
 .\venv\Scripts\activate
@@ -136,6 +142,8 @@ $env:PYTHONUTF8="1"
 ---
 
 ## 6. Streamlit Community Cloud Deployment
+
+**Live Application:** [Open AI Stock Market Analyzer](https://aistockmarketanalyzer-smbzskubftxpsekhkbx4v.streamlit.app/)
 
 The deployed dashboard (`dashboard/dashboard_app.py`) reads exclusively from the tracked SQLite database (`data/financial_data.db`) and serialized classifier (`data/models/investment_classifier.pkl`) with `@st.cache_data` and `@st.cache_resource`, so PySpark never runs on Streamlit Cloud reruns.
 
