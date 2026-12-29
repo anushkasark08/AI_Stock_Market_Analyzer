@@ -1,375 +1,146 @@
+"""Natural-language CLI chatbot for stock prices, charts, and ML recommendations."""
+
+import re
 import sqlite3
-import pandas as pd
-import matplotlib.pyplot as plt
-import joblib
-
-import os
 import sys
+from pathlib import Path
 
-sys.path.append(
-    os.path.dirname(
-        os.path.dirname(
-            os.path.abspath(__file__)
-        )
-    )
-)
-from config.config import (
-    DB_PATH,
-    MODEL_DIR
-)
+import joblib
+import matplotlib.pyplot as plt
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from config.config import CLASSIFIER_MODEL_PATH, DB_PATH
+from ml_models.investment_classifier import FEATURE_COLUMNS, build_latest_features
+
 
 class AIPredictionChatbot:
+    """CLI chatbot backed by SQLite historical data and the trained classifier."""
 
-    def __init__(self):
+    def __init__(self, db_path=None, model_path=None):
+        self.db_path = Path(db_path) if db_path else Path(DB_PATH)
+        self.model_path = Path(model_path) if model_path else Path(CLASSIFIER_MODEL_PATH)
 
-        self.conn = sqlite3.connect(
-            DB_PATH
-        )
+        if not self.db_path.exists():
+            raise FileNotFoundError(f"Database not found: {self.db_path}")
+        if not self.model_path.exists():
+            raise FileNotFoundError(f"Classifier model not found: {self.model_path}")
 
-        self.classifier = joblib.load(
+        self.conn = sqlite3.connect(str(self.db_path))
+        self.classifier = joblib.load(str(self.model_path))
 
-            os.path.join(
+    def close(self):
+        """Close the SQLite connection."""
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
 
-                MODEL_DIR,
-
-                "investment_classifier.pkl"
-
-            )
-
-        )
-
-
-    def get_stock_history(
-        self,
-        ticker
-    ):
-
-        q = """
+    def get_stock_history(self, ticker):
+        """Fetch historical stock records for a single ticker."""
+        query = """
         SELECT *
         FROM stock_data
-        WHERE ticker=?
+        WHERE ticker = ?
         ORDER BY date
         """
+        return pd.read_sql(query, self.conn, params=[ticker])
 
-        return pd.read_sql(
-            q,
-            self.conn,
-            params=[ticker]
-        )
+    def plot_stock(self, ticker):
+        """Plot historical closing prices for a ticker."""
+        df = self.get_stock_history(ticker)
+        if df.empty:
+            return False
 
-
-    def plot_stock(
-        self,
-        ticker
-    ):
-
-        df = self.get_stock_history(
-            ticker
-        )
-
-        plt.figure(
-            figsize=(8,4)
-        )
-
-        plt.plot(
-            df["date"],
-            df["close"]
-        )
-
-        plt.title(
-            f"{ticker} Price"
-        )
-
-        plt.xticks(
-            rotation=45
-        )
-
+        plt.figure(figsize=(8, 4))
+        plt.plot(df["date"], df["close"])
+        plt.title(f"{ticker} Price")
+        plt.xticks(rotation=45)
         plt.tight_layout()
-
         plt.show()
+        return True
 
     def get_recommendations(self):
-
+        """Run trained Random Forest classifier on latest indicators for all tickers."""
         query = """
-        SELECT
-            ticker,
-            date,
-            close,
-            rsi,
-            volatility,
-            sharpe_ratio,
-            ma_7,
-            ma_30,
-            ma_90
-
+        SELECT ticker, date, close, rsi, volatility, sharpe_ratio, ma_7, ma_30, ma_90
         FROM stock_data
+        ORDER BY ticker, date
         """
+        df = pd.read_sql(query, self.conn)
+        latest = build_latest_features(df)
+        if latest.empty:
+            return pd.DataFrame(columns=["ticker", "prediction", "confidence"])
 
-        df = pd.read_sql(
-            query,
-            self.conn
-        )
+        X = latest[FEATURE_COLUMNS]
+        preds = self.classifier.predict(X)
+        probas = self.classifier.predict_proba(X)
 
-        # align with training feature engineering:
-        # - recent_7/recent_30: percent change vs close shifted by 7/30 days
-        # - total_return: cumulative return vs first close
-        df = df.sort_values(["ticker", "date"]).copy()
-        df["close_shift_7"] = df.groupby("ticker")["close"].shift(7)
-        df["close_shift_30"] = df.groupby("ticker")["close"].shift(30)
+        latest["prediction"] = preds
+        latest["confidence"] = probas.max(axis=1)
+        return latest[["ticker", "prediction", "confidence"]]
 
-        first_close = df.groupby("ticker")["close"].first().to_dict()
+    @staticmethod
+    def _extract_ticker(query, command_keyword):
+        tokens = re.findall(r"[A-Za-z0-9.\-]+", query.upper())
+        filtered = [t for t in tokens if t != command_keyword.upper()]
+        return filtered[-1] if filtered else None
 
-        latest = (
-            df
-            .groupby("ticker")
-            .tail(1)
-            .copy()
-        )
+    def answer(self, query):
+        """Respond to a user text query."""
+        q = query.strip().lower()
 
-        # attach helper cols
-        latest["close_shift_7"] = latest["close_shift_7"]
-        latest["close_shift_30"] = latest["close_shift_30"]
-        latest["first_close"] = latest["ticker"].map(first_close)
-
-        # drop tickers without enough history to compute recent_7/recent_30
-        latest = latest.dropna(subset=["close_shift_7", "close_shift_30", "first_close"])
-
-        X = pd.DataFrame({
-
-            "recent_7": (
-                latest["close"] / latest["close_shift_7"] - 1
-            ).values,
-
-            "recent_30": (
-                latest["close"] / latest["close_shift_30"] - 1
-            ).values,
-
-            "total_return": (
-                latest["close"] / latest["first_close"] - 1
-            ).values,
-
-            "current_rsi": latest["rsi"].values,
-
-            "volatility": latest["volatility"].values,
-
-            "sharpe": latest["sharpe_ratio"].values,
-
-            "ma7": latest["ma_7"].values,
-
-            "ma30": latest["ma_30"].values,
-
-            "ma90": latest["ma_90"].values,
-
-        })
-
-
-        X = X[
-
-            [
-
-                "recent_7",
-
-                "recent_30",
-
-                "current_rsi",
-
-                "volatility",
-
-                "sharpe",
-
-                "ma7",
-
-                "ma30",
-
-                "ma90",
-
-                "total_return"
-
-            ]
-
-        ]
-
-        # print("\nPrediction features:")
-        # print(X)
-
-        # print("\nModel expected:")
-        # print(self.classifier.feature_names_in_)
-        
-        pred = self.classifier.predict(X)
-
-        proba = self.classifier.predict_proba(X)
-
-        # print("\nProbabilities:")
-        # print(
-
-        #     pd.DataFrame(
-
-        #         proba,
-
-        #         columns=
-        #         self.classifier.classes_
-
-        #     )
-
-        # )
-
-        latest[
-            "prediction"
-        ] = pred
-
-        return latest[
-            [
-                "ticker",
-                "prediction"
-            ]
-        ]
-    
-    def answer(
-        self,
-        query
-    ):
-
-        q = query.lower()
-
-        # latest price
         if "price" in q:
-
-            ticker = (
-                query
-                .split()[-1]
-                .upper()
-            )
-
-            df = self.get_stock_history(
-                ticker
-            )
-
+            ticker = self._extract_ticker(query, "price")
+            if not ticker:
+                return "Please specify a ticker, e.g. 'price AAPL'."
+            df = self.get_stock_history(ticker)
             if df.empty:
-
-                return (
-                    "Ticker not found"
-                )
-                
+                return "Ticker not found"
             latest = df.iloc[-1]
-
             return (
-
                 f"{ticker}\n"
-
-                f"Close: "
-                f"{latest['close']:.2f}\n"
-
-                f"RSI: "
-                f"{latest['rsi']:.2f}\n"
-
-                f"Volatility: "
-                f"{latest['volatility']:.2f}"
+                f"Date: {latest['date']}\n"
+                f"Close: ${latest['close']:.2f}\n"
+                f"RSI: {latest['rsi']:.2f}\n"
+                f"Volatility: {latest['volatility']:.2f}"
             )
 
+        if "plot" in q:
+            ticker = self._extract_ticker(query, "plot")
+            if not ticker:
+                return "Please specify a ticker, e.g. 'plot TSLA'."
+            plotted = self.plot_stock(ticker)
+            return "Chart shown" if plotted else "Ticker not found"
 
-        # chart
-        elif "plot" in q:
-
-            ticker = (
-                query
-                .split()[-1]
-                .upper()
-            )
-
-            self.plot_stock(
-                ticker
-            )
-
-            return "Chart shown"
-
-
-        # recommendation
-        elif (
-
-            "recommend"
-            in q
-
-            or
-
-            "investment"
-            in q
-
-        ):
-
-            rec = (
-                self.get_recommendations()
-            )
-
-            out = []
-
-            for _, row in (
-
-                rec.iterrows()
-
-            ):
-
-                out.append(
-
-                    f"{row['ticker']}: "
-
-                    f"{row['prediction']}"
-
-                )
-
+        if "recommend" in q or "investment" in q:
+            rec = self.get_recommendations()
+            if rec.empty:
+                return "No recommendations available."
             return "\n".join(
-                out
+                f"{row['ticker']}: {row['prediction']} ({row['confidence']:.1%})"
+                for _, row in rec.iterrows()
             )
 
+        if "help" in q:
+            return (
+                "Commands:\n"
+                "  price <TICKER>   (e.g., price AAPL)\n"
+                "  plot <TICKER>    (e.g., plot TSLA)\n"
+                "  recommend        (show ML investment ratings)\n"
+                "  exit"
+            )
 
-        elif "help" in q:
-
-            return """
-
-            Commands:
-
-            price AAPL
-            plot TSLA
-            recommend
-            exit
-
-            """
-
-
-        return (
-            "Unknown query"
-        )
-
+        return "Unknown query. Type 'help' for supported commands."
 
 
 if __name__ == "__main__":
-
-    bot = (
-        AIPredictionChatbot()
-    )
-    print("""
-
-    Commands:
-
-    price AAPL
-    plot TSLA
-    recommend
-    help
-    exit
-
-    """)
-    while True:
-
-        q = input(
-            "\nAsk: "
-        )
-
-        if q == "exit":
-
-            break
-
-        print(
-
-            bot.answer(
-                q
-            )
-        )
+    bot = AIPredictionChatbot()
+    print(bot.answer("help"))
+    try:
+        while True:
+            user_input = input("\nAsk: ").strip()
+            if user_input.lower() == "exit":
+                break
+            print(bot.answer(user_input))
+    finally:
+        bot.close()

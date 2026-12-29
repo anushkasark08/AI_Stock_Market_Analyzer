@@ -1,200 +1,79 @@
-"""
-Main Pipeline Orchestrator - AI Financial Analysis Platform
+"""Main pipeline orchestrator for the AI Stock Market Analyzer Platform."""
 
-STUDENT TASK:
-Complete this main pipeline file to orchestrate all components
-
-USAGE:
-    python main.py
-
-Then select from menu:
-1. Data Collection
-2. Preprocessing
-3. Database Setup
-4. Train ML Models
-5. Run Chatbot
-6. Run Dashboard
-7. Run Complete Pipeline
-"""
-
-import os
+import subprocess
 import sys
-from pyspark.sql import SparkSession
+from pathlib import Path
 
-# Add project root to path
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-
-from config.config import *
+BASE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(BASE_DIR))
 
 
-def initialize_spark():
-    """
-    Initialize Spark session
+def run_step(args):
+    """Run a pipeline command using the active Python interpreter."""
+    result = subprocess.run(args, cwd=str(BASE_DIR), check=False)
+    return result.returncode
 
-    TODO: Students - Create Spark session with proper configuration
-    """
-    print("\nInitializing Spark session...")
-
-    spark = (
-        SparkSession.builder
-        .appName("FinancialAnalysisPlatform")
-        .config("spark.driver.memory", "4g")
-        .getOrCreate()
-    )
-
-    print("\nTODO: Complete the menu logic in main()")
-    
-    return spark
 
 def main():
-    """
-    Main menu to orchestrate all project components
-
-    TODO: Students - Complete menu logic
-    """
-
-    spark = None
+    """Interactive menu to orchestrate data collection, Spark ETL, ML training, and UI."""
+    py = sys.executable
 
     while True:
-
-        print("""
-
+        print(
+            """
 ==================================================
-AI FINANCIAL ANALYSIS PLATFORM
+AI STOCK MARKET ANALYZER PLATFORM
 ==================================================
-
-1. Data Collection
-2. Preprocessing
-3. Database Setup
-4. Train ML Models
-5. Run Chatbot
-6. Run Dashboard
-7. Run Complete Pipeline
+1. Data Collection (Yahoo Finance)
+2. PySpark Preprocessing & Feature Engineering
+3. SQLite Database Setup
+4. Train ML Models (Spark GBT + Random Forest)
+5. Run CLI Chatbot
+6. Launch Streamlit Dashboard
+7. Run Complete End-to-End Pipeline + Tests
 0. Exit
-
 ==================================================
+"""
+        )
 
-""")
-
-        choice = input("Select option: ")
-
+        choice = input("Select option: ").strip()
 
         if choice == "1":
-
-            os.system(
-                "python data_collection/stock_downloader.py"
-            )
-
-
+            run_step([py, "data_collection/stock_downloader.py"])
         elif choice == "2":
-
-            if spark is None:
-
-                spark = initialize_spark()
-
-            os.system(
-                "python preprocessing/spark_preprocessor.py"
-            )
-
-
+            run_step([py, "preprocessing/spark_preprocessor.py"])
         elif choice == "3":
-
-            os.system(
-                "python sql_interface/database_manager.py"
-            )
-
-
+            run_step([py, "sql_interface/database_manager.py"])
         elif choice == "4":
-
-            os.system(
-                "python ml_models/spark_gbt_forecaster.py"
-            )
-
-            os.system(
-                "python ml_models/investment_classifier.py"
-            )
-
-
+            if run_step([py, "ml_models/spark_gbt_forecaster.py"]) == 0:
+                run_step([py, "ml_models/investment_classifier.py"])
         elif choice == "5":
-
-            os.system(
-                "python chatbot/ai_prediction_chatbot.py"
-            )
-
-
+            run_step([py, "chatbot/ai_prediction_chatbot.py"])
         elif choice == "6":
-
-            os.system(
-                "streamlit run dashboard/dashboard_app.py"
-            )
-
-
+            run_step([py, "-m", "streamlit", "run", "dashboard/dashboard_app.py"])
         elif choice == "7":
-
             commands = [
-
-                "python data_collection/stock_downloader.py",
-
-                "python preprocessing/spark_preprocessor.py",
-
-                "python sql_interface/database_manager.py",
-
-                "python ml_models/spark_gbt_forecaster.py",
-
-                "python ml_models/investment_classifier.py",
-
-                "pytest tests/test_pipeline.py"
-
+                [py, "data_collection/stock_downloader.py"],
+                [py, "preprocessing/spark_preprocessor.py"],
+                [py, "sql_interface/database_manager.py"],
+                [py, "ml_models/spark_gbt_forecaster.py"],
+                [py, "ml_models/investment_classifier.py"],
+                [py, "-m", "pytest", "tests/test_pipeline.py", "-v"],
             ]
-
             for cmd in commands:
-
-                status = os.system(cmd)
-
-                if status != 0:
-
-                    print(
-                        f"\n Failed: {cmd}"
-                    )
-
+                if run_step(cmd) != 0:
+                    print(f"\nPipeline failed on: {' '.join(cmd)}")
                     return
-
-            print(
-                "\n Pipeline complete"
-            )
-
-
+            print("\nComplete pipeline finished successfully.")
         elif choice == "0":
-
-            print(
-                "\nExiting..."
-            )
-
-            if spark:
-
-                spark.stop()
-
+            print("\nExiting...")
             break
-
-
         else:
-
-            print(
-                "\nInvalid choice"
-            )
+            print("\nInvalid choice. Please select 0-7.")
 
 
 if __name__ == "__main__":
-    """
-    Entry point
-
-    Usage: python main.py
-    """
     try:
         main()
     except KeyboardInterrupt:
-        print("\n\nInterrupted by user")
-    except Exception as e:
-        print(f"\n Error: {e}")
-        import traceback
-        traceback.print_exc()
+        print("\n\nInterrupted by user.")

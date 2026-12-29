@@ -1,18 +1,36 @@
+# Virtual environments & caches
 venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 
-data/models/
+# Raw/intermediate data & Spark artifacts (generated locally by pipeline)
 data/stock_data/
-data/*.db
 data/*.parquet
+data/models/spark_gbt_forecaster/
 
+# Keep deployment artifacts tracked for Streamlit Cloud
+!data/financial_data.db
+!data/models/
+!data/models/investment_classifier.pkl
+
+# Windows Hadoop binaries
+hadoop/
+
+# IDE & OS files
 .DS_Store
 .idea/
 .vscode/
-
 *.log
 
-# Windows specific additions
-hadoop/
-.pytest_cache/
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# Private keys
+*.pem
+*.key

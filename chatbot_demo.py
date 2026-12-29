@@ -1,10 +1,11 @@
-"""
+r"""
 chatbot_demo.py - Non-interactive chatbot demo for screenshots.
 Run with: .\venv\Scripts\python.exe chatbot_demo.py
 
 Simulates a full chatbot session and prints real responses.
 """
-import os, sys
+import os
+import sys
 os.environ["MPLBACKEND"] = "Agg"  # no pop-up windows
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 

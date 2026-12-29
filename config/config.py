@@ -1,57 +1,51 @@
-"""
-Configuration settings for the AI-Powered Financial Analysis Platform
-
-STUDENT TASK:
-- Review all configuration settings
-- Modify paths if needed for your system
-- Add any additional configuration you need
-- DO NOT hardcode sensitive information (API keys, passwords)
-"""
+"""Configuration settings for the AI Stock Market Analyzer Platform."""
 
 import os
 import sys
 from datetime import datetime
+from pathlib import Path
 
-# Configure HADOOP_HOME for PySpark on Windows
-if sys.platform == 'win32':
-    os.environ['HADOOP_HOME'] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'hadoop')
-    os.environ['PATH'] += os.pathsep + os.path.join(os.environ['HADOOP_HOME'], 'bin')
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+# Configure HADOOP_HOME and PySpark Python executable on Windows
+if sys.platform == "win32":
+    hadoop_dir = BASE_DIR / "hadoop"
+    hadoop_bin = hadoop_dir / "bin"
+    os.environ.setdefault("HADOOP_HOME", str(hadoop_dir))
+    if str(hadoop_bin) not in os.environ.get("PATH", ""):
+        os.environ["PATH"] = os.environ.get("PATH", "") + os.pathsep + str(hadoop_bin)
+
+os.environ.setdefault("PYSPARK_PYTHON", sys.executable)
+os.environ.setdefault("PYSPARK_DRIVER_PYTHON", sys.executable)
 
 # ============================================================================
 # BASE PATHS
 # ============================================================================
 
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA_DIR = BASE_DIR / "data"
+STOCK_DATA_DIR = DATA_DIR / "stock_data"
+PROCESSED_DATA_DIR = DATA_DIR / "processed_stocks.parquet"
+MODEL_DIR = DATA_DIR / "models"
+DB_PATH = DATA_DIR / "financial_data.db"
 
-DATA_DIR = os.path.join(BASE_DIR, "data")
-
-STOCK_DATA_DIR = os.path.join(DATA_DIR, "stock_data")
-
-PROCESSED_DATA_DIR = os.path.join(DATA_DIR, "processed_stocks.parquet")
-
-MODEL_DIR = os.path.join(DATA_DIR, "models")
-
-DB_PATH = os.path.join(DATA_DIR, "financial_data.db")
-
-# Create directories automatically
-os.makedirs(DATA_DIR, exist_ok=True)
-os.makedirs(STOCK_DATA_DIR, exist_ok=True)
-os.makedirs(MODEL_DIR, exist_ok=True)
+for directory in (DATA_DIR, STOCK_DATA_DIR, MODEL_DIR):
+    directory.mkdir(parents=True, exist_ok=True)
 
 # ============================================================================
 # STOCK DATA CONFIG
 # ============================================================================
 
-DEFAULT_TICKERS = [
-    "AAPL",
-    "MSFT",
-    "GOOGL",
-    "AMZN",
-    "TSLA"
-]
+DEFAULT_TICKERS = ["AAPL", "MSFT", "GOOGL", "AMZN", "TSLA"]
+
+TICKER_NAMES = {
+    "AAPL": "Apple Inc.",
+    "MSFT": "Microsoft Corp.",
+    "GOOGL": "Alphabet Inc.",
+    "AMZN": "Amazon.com Inc.",
+    "TSLA": "Tesla Inc.",
+}
 
 DEFAULT_START_DATE = "2020-01-01"
-
 DEFAULT_END_DATE = datetime.now().strftime("%Y-%m-%d")
 
 # ============================================================================
@@ -59,25 +53,18 @@ DEFAULT_END_DATE = datetime.now().strftime("%Y-%m-%d")
 # ============================================================================
 
 MA_WINDOWS = [7, 30, 90]
-
 RSI_WINDOW = 14
-
 VOLATILITY_WINDOW = 30
-
 LOOKBACK_DAYS = 30
-
 FORECAST_DAYS = 7
 
 # ============================================================================
 # GBT MODEL CONFIG
 # ============================================================================
 
-GBT_MAX_ITER = 100
-
-GBT_MAX_DEPTH = 6
-
-GBT_LEARNING_RATE = 0.1
-
+GBT_MAX_ITER = 50
+GBT_MAX_DEPTH = 5
+GBT_LEARNING_RATE = 0.08
 GBT_SUBSAMPLING_RATE = 0.8
 
 # ============================================================================
@@ -86,39 +73,46 @@ GBT_SUBSAMPLING_RATE = 0.8
 
 SPARK_DRIVER_MEMORY = "4g"
 SPARK_EXECUTOR_MEMORY = "4g"
-
-
-# ============================================================================
-# OLLAMA CONFIG
-# ============================================================================
-
-OLLAMA_HOST = "http://localhost:11434"
-OLLAMA_MODEL = "llama3.2"
-
+SPARK_SHUFFLE_PARTITIONS = "8"
 
 # ============================================================================
 # MODEL PATHS
 # ============================================================================
 
-GBT_MODEL_PATH = os.path.join(
-    MODEL_DIR,
-    "spark_gbt_forecaster"
-)
+GBT_MODEL_PATH = MODEL_DIR / "spark_gbt_forecaster"
+CLASSIFIER_MODEL_PATH = MODEL_DIR / "investment_classifier.pkl"
 
-CLASSIFIER_MODEL_PATH = os.path.join(
-    MODEL_DIR,
-    "investment_classifier"
-)
+# ============================================================================
+# DATABASE SCHEMA EXPECTATIONS
+# ============================================================================
+
+REQUIRED_STOCK_COLUMNS = [
+    "ticker",
+    "date",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume",
+    "ma_7",
+    "ma_30",
+    "ma_90",
+    "rsi",
+    "volatility",
+    "daily_return",
+    "sharpe_ratio",
+]
 
 
 def validate_config():
+    """Validate critical configuration values."""
     assert LOOKBACK_DAYS > 0
     assert FORECAST_DAYS > 0
     assert GBT_MAX_ITER > 0
     assert len(DEFAULT_TICKERS) > 0
-
-    print(" Configuration validated")
+    return True
 
 
 if __name__ == "__main__":
     validate_config()
+    print("Configuration validated successfully.")

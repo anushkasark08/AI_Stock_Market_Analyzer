@@ -1,540 +1,408 @@
-"""
-Spark MLlib Gradient Boosted Trees for Time Series Forecasting
+"""Spark MLlib Gradient Boosted Trees for multi-horizon (7-day) stock price forecasting."""
 
-STUDENT TASK (35 points):
-Implement time series forecasting using Spark MLlib GBT Regressor
+import sys
+from pathlib import Path
 
-LEARNING OBJECTIVES:
-- Create lagged features for time series
-- Train Gradient Boosted Trees model
-- Make multi-step predictions
-- Evaluate model performance
-
-EXPECTED OUTPUT:
-- Trained model saved to data/models/spark_gbt_forecaster/
-- Test R² Score: 0.90+ (90%+ accuracy)
-- Test RMSE: $25-40
-- Mean % Error: < 10%
-"""
 import pandas as pd
-import numpy as np
-from datetime import timedelta
-
-from pyspark.sql import SparkSession
-from pyspark.ml.regression import GBTRegressor
-from pyspark.ml.feature import VectorAssembler
+from pyspark.ml import Pipeline, PipelineModel
 from pyspark.ml.evaluation import RegressionEvaluator
-from pyspark.ml import Pipeline
-from pyspark.sql.functions import (
-    col,
-    lag
-)
-
+from pyspark.ml.feature import StringIndexer, VectorAssembler
+from pyspark.ml.regression import GBTRegressor
+from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.window import Window
-import os
-import sys
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from config.config import (
+    FORECAST_DAYS,
+    GBT_LEARNING_RATE,
+    GBT_MAX_DEPTH,
+    GBT_MAX_ITER,
+    GBT_MODEL_PATH,
+    GBT_SUBSAMPLING_RATE,
+    LOOKBACK_DAYS,
+    PROCESSED_DATA_DIR,
+    SPARK_DRIVER_MEMORY,
+    SPARK_SHUFFLE_PARTITIONS,
+)
+from sql_interface.database_manager import DatabaseManager
 
-from config.config import MODEL_DIR, LOOKBACK_DAYS, FORECAST_DAYS, \
-    GBT_MAX_ITER, GBT_MAX_DEPTH, GBT_LEARNING_RATE
+
+def create_spark_session(app_name="SparkGBTForecaster"):
+    """Create or reuse a SparkSession configured for local MLlib training."""
+    return (
+        SparkSession.builder.appName(app_name)
+        .config("spark.driver.memory", SPARK_DRIVER_MEMORY)
+        .config("spark.sql.shuffle.partitions", SPARK_SHUFFLE_PARTITIONS)
+        .config("spark.network.timeout", "600s")
+        .config("spark.executor.heartbeatInterval", "60s")
+        .getOrCreate()
+    )
 
 
 class SparkGBTForecaster:
-    """
-    Time Series Forecasting using Spark MLlib Gradient Boosted Trees
+    """Multi-horizon stock price forecaster using Spark MLlib GBTRegressor."""
 
-    TODO: Students - Complete all methods marked with TODO
-    """
-
-    def __init__(self, spark=None, lookback_days=30, forecast_days=7):
-        """
-        Initialize forecaster
-
-        Args:
-            spark: SparkSession
-            lookback_days: Number of historical days to use as features
-            forecast_days: Number of days to forecast
-
-        TODO: Complete initialization
-        """
+    def __init__(self, spark=None, lookback_days=LOOKBACK_DAYS, forecast_days=FORECAST_DAYS):
+        self.owns_spark = spark is None
         self.spark = spark
         self.lookback_days = lookback_days
         self.forecast_days = forecast_days
-        self.model = None
         self.pipeline_model = None
         self.feature_columns = []
 
-    def create_lagged_features(self, df):
-        """
-        Create lagged features for time series forecasting
+    def _ensure_spark(self):
+        if self.spark is None:
+            self.spark = create_spark_session()
+            self.owns_spark = True
+        return self.spark
 
-        Args:
-            df: Spark DataFrame with columns [Ticker, Date, Open, High, Low, Close, Volume]
-
-        Returns:
-            DataFrame with lagged features
-
-        TODO: Students - Implement this function (15 points)
-
-        TASK:
-        Create 150 lagged features:
-        - Close_lag_1 to Close_lag_30 (30 features)
-        - Open_lag_1 to Open_lag_30 (30 features)
-        - High_lag_1 to High_lag_30 (30 features)
-        - Low_lag_1 to Low_lag_30 (30 features)
-        - Volume_lag_1 to Volume_lag_30 (30 features)
-
-        IMPORTANT: Create features in BATCHES to avoid StackOverflowError!
-
-        HINTS:
-        1. Use Window.partitionBy('Ticker').orderBy('Date')
-        2. Use lag(col, N) to get value N days ago
-        3. Create in batches: 1-10, 11-20, 21-30
-        4. Use .cache() and .count() after each batch
-
-        EXAMPLE:
-            window = Window.partitionBy('Ticker').orderBy('Date')
-            for lag_days in range(1, 11):  # Batch 1: lag 1-10
-                df = df.withColumn(f'Close_lag_{lag_days}',
-                                   lag(col('Close'), lag_days).over(window))
-            df = df.cache()
-            df.count()  # Force computation
-
-            # Repeat for batches 11-20 and 21-30
-        """
-        print(f"Creating {self.lookback_days}-day lagged features...")
+    def create_lagged_features(self, df, include_targets=True):
+        """Build scale-invariant lagged features cleanly without Catalyst plan explosion."""
+        print(f"Creating {self.lookback_days}-day relative lagged features...")
         self.feature_columns = []
-        window = (
-            Window
-            .partitionBy("Ticker")
-            .orderBy("Date")
-        )
 
-        cols = [
-            "Close",
-            "Open",
-            "High",
-            "Low",
-            "Volume"
-        ]
+        df = df.withColumn("Date", F.to_date("Date"))
+        window = Window.partitionBy("Ticker").orderBy("Date")
+        vol_window = Window.partitionBy("Ticker").orderBy("Date").rowsBetween(-29, 0)
 
-        for start in [1, 11, 21]:
-
-            end = min(
-                start + 10,
-                self.lookback_days + 1
-            )
-
-            print(
-                f"Batch {start}-{end-1}"
-            )
-
-            for c in cols:
-
-                for lag_days in range(
-                    start,
-                    end
-                ):
-
-                    feature = (
-                        f"{c}_lag_{lag_days}"
-                    )
-
-                    df = df.withColumn(
-                        feature,
-                        lag(
-                            col(c),
-                            lag_days
-                        ).over(window)
-                    )
-
-                    self.feature_columns.append(
-                        feature
-                    )
-
-            df = df.cache()
-
-            df.count()
-
-        # target = next day's close
+        df = df.withColumn("_vol_ma_30", F.avg("Volume").over(vol_window))
         df = df.withColumn(
-            "label",
-            lag(
-                col("Close"),
-                -self.forecast_days
-            ).over(window)
+            "_vol_ma_30",
+            F.when(F.col("_vol_ma_30") > 0, F.col("_vol_ma_30")).otherwise(1.0),
         )
 
-        df = df.dropna()
+        # Current-day normalized price & technical features in one projection
+        base_exprs = [
+            ((F.col("Open") / F.col("Close")) - 1.0).alias("open_close_ret"),
+            ((F.col("High") / F.col("Close")) - 1.0).alias("high_close_ret"),
+            ((F.col("Low") / F.col("Close")) - 1.0).alias("low_close_ret"),
+            (F.col("Volume") / F.col("_vol_ma_30")).alias("vol_ratio_0"),
+        ]
+        self.feature_columns.extend(
+            ["open_close_ret", "high_close_ret", "low_close_ret", "vol_ratio_0"]
+        )
 
+        for tech_col, feat_name, mode in [
+            ("MA_7", "ma7_ratio", "ma"),
+            ("MA_30", "ma30_ratio", "ma"),
+            ("MA_90", "ma90_ratio", "ma"),
+            ("Volatility", "volatility_pct", "vol"),
+            ("RSI", "rsi_val", "raw"),
+            ("Daily_Return", "daily_return_val", "raw"),
+            ("Sharpe_Ratio", "sharpe_val", "raw"),
+        ]:
+            if tech_col in df.columns:
+                if mode == "ma":
+                    expr = ((F.col(tech_col) / F.col("Close")) - 1.0).alias(feat_name)
+                elif mode == "vol":
+                    expr = (F.col(tech_col) / F.col("Close")).alias(feat_name)
+                else:
+                    expr = F.col(tech_col).alias(feat_name)
+                base_exprs.append(expr)
+                self.feature_columns.append(feat_name)
 
-        print(f"Created {len(self.feature_columns)} lagged features")
-        
+        if include_targets:
+            base_exprs.append(F.percent_rank().over(window).alias("_pct_rank"))
+
+        df = df.select("*", *base_exprs)
+
+        # Batched lag creation using single-level select() + localCheckpoint to keep Catalyst plan shallow
+        batch_size = 10
+        for start in range(1, self.lookback_days + 1, batch_size):
+            end = min(start + batch_size, self.lookback_days + 1)
+            print(f"  Feature batch lags {start}-{end - 1}", flush=True)
+            batch_exprs = []
+
+            for lag_days in range(start, end):
+                lag_close = F.lag(F.col("Close"), lag_days).over(window)
+                lag_open = F.lag(F.col("Open"), lag_days).over(window)
+                lag_high = F.lag(F.col("High"), lag_days).over(window)
+                lag_low = F.lag(F.col("Low"), lag_days).over(window)
+                lag_vol = F.lag(F.col("Volume"), lag_days).over(window)
+
+                c_name = f"Close_ret_lag_{lag_days}"
+                o_name = f"Open_ret_lag_{lag_days}"
+                h_name = f"High_ret_lag_{lag_days}"
+                l_name = f"Low_ret_lag_{lag_days}"
+                v_name = f"Volume_ratio_lag_{lag_days}"
+
+                batch_exprs.extend(
+                    [
+                        ((F.col("Close") / lag_close) - 1.0).alias(c_name),
+                        ((lag_open / F.col("Close")) - 1.0).alias(o_name),
+                        ((lag_high / F.col("Close")) - 1.0).alias(h_name),
+                        ((lag_low / F.col("Close")) - 1.0).alias(l_name),
+                        (lag_vol / F.col("_vol_ma_30")).alias(v_name),
+                    ]
+                )
+                self.feature_columns.extend([c_name, o_name, h_name, l_name, v_name])
+
+            df = df.select("*", *batch_exprs).localCheckpoint(eager=True)
+
+        df = df.drop("_vol_ma_30")
+
+        if not include_targets:
+            df = df.dropna(subset=self.feature_columns)
+            return df
+
+        # Compute horizons 1..forecast_days via single array explode (no 7x unionByName)
+        horizon_structs = []
+        for h in range(1, self.forecast_days + 1):
+            t_close = F.lag(F.col("Close"), -h).over(window)
+            t_date = F.lag(F.col("Date"), -h).over(window)
+            horizon_structs.append(
+                F.struct(
+                    F.lit(float(h)).alias("horizon"),
+                    t_close.alias("target_close"),
+                    t_date.alias("target_date"),
+                    ((t_close - F.col("Close")) / F.col("Close")).alias("label"),
+                )
+            )
+
+        df = df.withColumn("_target_arr", F.array(*horizon_structs))
+        df = df.withColumn("_targets", F.explode("_target_arr")).drop("_target_arr")
+        df = df.select(
+            "*",
+            F.col("_targets.horizon").alias("horizon"),
+            F.col("_targets.target_close").alias("target_close"),
+            F.col("_targets.target_date").alias("target_date"),
+            F.col("_targets.label").alias("label"),
+        ).drop("_targets")
+
+        self.feature_columns.append("horizon")
+        df = df.dropna(subset=[*self.feature_columns, "label", "target_close", "target_date"])
+        print(
+            f"Created {len(self.feature_columns)} features across horizons 1-{self.forecast_days}",
+            flush=True,
+        )
         return df
 
-    def train(self, spark_df):
-        """
-        Train the GBT model
+    def _chronological_split(self, df):
+        """Perform purged chronological train/val/test split per ticker to prevent leakage."""
+        train_df = df.filter(F.col("_pct_rank") <= 0.78).drop("_pct_rank")
+        val_df = df.filter((F.col("_pct_rank") > 0.80) & (F.col("_pct_rank") <= 0.89)).drop(
+            "_pct_rank"
+        )
+        test_df = df.filter(F.col("_pct_rank") > 0.90).drop("_pct_rank")
+        return train_df, val_df, test_df
 
-        Args:
-            spark_df: Spark DataFrame with features
-
-        Returns:
-            dict: Training metrics
-
-        TODO: Students - Implement training (10 points)
-
-        STEPS:
-        1. Create lagged features
-        2. Rename 'target' to 'label'
-        3. Split data: 80% train, 10% val, 10% test
-        4. Create VectorAssembler
-        5. Create GBTRegressor
-        6. Create Pipeline
-        7. Train model
-        8. Evaluate on train/val/test sets
-
-        HINTS:
-        - Use VectorAssembler to combine features into single vector
-        - Use GBTRegressor with hyperparameters from config
-        - Use RegressionEvaluator for metrics (RMSE, R², MAE)
-        """
-        print("Training Gradient Boosted Trees model...")
-
-        df = self.create_lagged_features(
-            spark_df
+    @staticmethod
+    def _evaluate_predictions(pred_df):
+        """Compute regression metrics in both reconstructed dollar price space and return space."""
+        scored = pred_df.withColumn(
+            "predicted_close", F.col("Close") * (1.0 + F.col("prediction"))
         )
 
-        train_df, val_df, test_df = (
-            df.randomSplit(
-                [0.8,0.1,0.1],
-                seed=42
+        price_eval = RegressionEvaluator(
+            labelCol="target_close", predictionCol="predicted_close"
+        )
+        rmse = price_eval.evaluate(scored, {price_eval.metricName: "rmse"})
+        r2 = price_eval.evaluate(scored, {price_eval.metricName: "r2"})
+        mae = price_eval.evaluate(scored, {price_eval.metricName: "mae"})
+
+        ret_eval = RegressionEvaluator(labelCol="label", predictionCol="prediction")
+        return_rmse = ret_eval.evaluate(scored, {ret_eval.metricName: "rmse"})
+
+        agg = (
+            scored.withColumn(
+                "pct_error",
+                F.abs(F.col("predicted_close") - F.col("target_close")) / F.col("target_close"),
             )
+            .withColumn(
+                "dir_match",
+                F.when(
+                    (F.col("prediction") >= 0) == (F.col("label") >= 0), 1.0
+                ).otherwise(0.0),
+            )
+            .agg(
+                F.avg("pct_error").alias("mape"),
+                F.avg("dir_match").alias("dir_acc"),
+            )
+            .collect()[0]
         )
 
+        return scored, {
+            "RMSE": float(rmse),
+            "R2": float(r2),
+            "MAE": float(mae),
+            "MeanPctError": float(agg["mape"] * 100.0),
+            "DirectionalAccuracy": float(agg["dir_acc"] * 100.0),
+            "ReturnRMSE": float(return_rmse),
+        }
+
+    def train(self, spark_df):
+        """Train the Spark MLlib GBTRegressor pipeline with chronological validation."""
+        self._ensure_spark()
+        print("Training Spark MLlib GBTRegressor model...", flush=True)
+
+        df = self.create_lagged_features(spark_df, include_targets=True)
+        train_df, val_df, test_df = self._chronological_split(df)
+        train_df = train_df.localCheckpoint(eager=True)
+        val_df = val_df.localCheckpoint(eager=True)
+        test_df = test_df.localCheckpoint(eager=True)
+
+        train_rows = int(train_df.count())
+        val_rows = int(val_df.count())
+        test_rows = int(test_df.count())
+        print(f"Split rows -> train: {train_rows}, val: {val_rows}, test: {test_rows}", flush=True)
+
+        indexer = StringIndexer(
+            inputCol="Ticker", outputCol="ticker_idx", handleInvalid="keep"
+        )
+        assembler_cols = [*self.feature_columns, "ticker_idx"]
         assembler = VectorAssembler(
-            inputCols=self.feature_columns,
-            outputCol="features"
+            inputCols=assembler_cols, outputCol="features", handleInvalid="skip"
         )
-
         gbt = GBTRegressor(
             featuresCol="features",
             labelCol="label",
             maxIter=GBT_MAX_ITER,
             maxDepth=GBT_MAX_DEPTH,
             stepSize=GBT_LEARNING_RATE,
-            seed=42
+            subsamplingRate=GBT_SUBSAMPLING_RATE,
+            seed=42,
         )
 
-        pipeline = Pipeline(
-            stages=[
-                assembler,
-                gbt
-            ]
+        pipeline = Pipeline(stages=[indexer, assembler, gbt])
+        self.pipeline_model = pipeline.fit(train_df)
+
+        _, val_metrics = self._evaluate_predictions(self.pipeline_model.transform(val_df))
+        test_scored, test_metrics = self._evaluate_predictions(
+            self.pipeline_model.transform(test_df)
         )
 
-        self.pipeline_model = (
-            pipeline.fit(
-                train_df
+        test_metrics["Validation_RMSE"] = val_metrics["RMSE"]
+        test_metrics["Validation_R2"] = val_metrics["R2"]
+        test_metrics["train_rows"] = train_rows
+        test_metrics["val_rows"] = val_rows
+        test_metrics["test_rows"] = test_rows
+
+        backtest_pdf = (
+            test_scored.select(
+                F.col("Ticker").alias("ticker"),
+                F.col("Date").alias("date"),
+                F.col("horizon").cast("int").alias("horizon"),
+                F.col("target_date").alias("target_date"),
+                F.col("target_close").alias("actual_close"),
+                F.col("predicted_close").alias("predicted_close"),
+                F.col("label").alias("actual_return"),
+                F.col("prediction").alias("predicted_return"),
             )
+            .withColumn("dataset_split", F.lit("test"))
+            .toPandas()
         )
 
-        pred = (
-            self.pipeline_model
-            .transform(test_df)
+        print("Test Metrics:", test_metrics, flush=True)
+        return test_metrics, backtest_pdf
+
+    def predict_future(self, df, ticker, num_days=FORECAST_DAYS):
+        """Generate multi-day business-day price forecast for a single ticker."""
+        if self.pipeline_model is None:
+            raise RuntimeError("Model is not trained or loaded.")
+
+        ticker_df = df.filter(F.col("Ticker") == ticker).orderBy("Date")
+        lagged = self.create_lagged_features(ticker_df, include_targets=False)
+
+        latest = lagged.orderBy(F.col("Date").desc()).limit(1)
+        latest_rows = latest.collect()
+        if not latest_rows:
+            raise ValueError(f"Insufficient history to forecast {ticker}")
+
+        base_date = pd.to_datetime(latest_rows[0]["Date"])
+        base_close = float(latest_rows[0]["Close"])
+
+        inference_df = latest.withColumn(
+            "horizon", F.explode(F.sequence(F.lit(1), F.lit(num_days)))
+        ).withColumn("horizon", F.col("horizon").cast("double"))
+
+        pred_rows = (
+            self.pipeline_model.transform(inference_df)
+            .select("horizon", "prediction")
+            .orderBy("horizon")
+            .collect()
         )
 
-        val_pred = (
-            self.pipeline_model
-            .transform(val_df)
-        )
-        
-        evaluator = (
-            RegressionEvaluator(
-                labelCol="label",
-                predictionCol="prediction"
-            )
+        future_dates = pd.bdate_range(
+            start=base_date + pd.Timedelta(days=1), periods=num_days
         )
 
-        rmse = evaluator.evaluate(
-            pred,
-            {
-                evaluator.metricName:
-                "rmse"
-            }
-        )
-
-        r2 = evaluator.evaluate(
-            pred,
-            {
-                evaluator.metricName:
-                "r2"
-            }
-        )
-
-        mae = evaluator.evaluate(
-            pred,
-            {
-                evaluator.metricName:
-                "mae"
-            }
-        )
-
-        val_rmse = evaluator.evaluate(
-            val_pred,
-            {
-                evaluator.metricName:
-                "rmse"
-            }
-        )
-        
-        
-        mpe = (
-            pred
-            .withColumn(
-
-                "pct_error",
-
-                F.abs(
-
-                    (
-                        F.col("prediction")
-                        -
-                        F.col("label")
-                    )
-
-                    /
-
-                    F.col("label")
-
-                )
-
+        records = []
+        for idx, row in enumerate(pred_rows):
+            day_ahead = int(row["horizon"])
+            pred_return = float(row["prediction"])
+            pred_close = base_close * (1.0 + pred_return)
+            records.append(
+                {
+                    "ticker": ticker,
+                    "forecast_date": future_dates[idx].strftime("%Y-%m-%d"),
+                    "day_ahead": day_ahead,
+                    "predicted_close": pred_close,
+                    "predicted_return": pred_return,
+                    "base_close": base_close,
+                    "base_date": base_date.strftime("%Y-%m-%d"),
+                    "model_name": "Spark MLlib GBTRegressor",
+                }
             )
 
-            .agg(
+        return pd.DataFrame(records)
 
-                F.avg(
-                    "pct_error"
-                )
+    def predict_all_tickers(self, df, tickers, num_days=FORECAST_DAYS):
+        """Generate 7-day forecasts for all configured tickers."""
+        frames = [self.predict_future(df, t, num_days=num_days) for t in tickers]
+        return pd.concat(frames, ignore_index=True)
 
+    def save_model(self, filepath=None):
+        """Save trained Spark PipelineModel."""
+        target = str(filepath or GBT_MODEL_PATH)
+        self.pipeline_model.write().overwrite().save(target)
+        print(f"Model saved: {target}")
+
+    def load_model(self, filepath=None):
+        """Load trained Spark PipelineModel."""
+        self._ensure_spark()
+        target = str(filepath or GBT_MODEL_PATH)
+        self.pipeline_model = PipelineModel.load(target)
+        print(f"Model loaded: {target}")
+
+
+def run_gbt_training():
+    """Train Spark GBTRegressor, save model, and persist forecasts, backtest, and metrics."""
+    print("=" * 60)
+    print("SPARK GBT FORECASTING PIPELINE")
+    print("=" * 60)
+
+    spark = create_spark_session("GBTForecasting")
+    try:
+        df = spark.read.parquet(str(PROCESSED_DATA_DIR))
+        forecaster = SparkGBTForecaster(spark=spark)
+        metrics, backtest_pdf = forecaster.train(df)
+        forecaster.save_model(GBT_MODEL_PATH)
+
+        tickers = [r["Ticker"] for r in df.select("Ticker").distinct().orderBy("Ticker").collect()]
+        forecasts_pdf = forecaster.predict_all_tickers(df, tickers, num_days=FORECAST_DAYS)
+
+        with DatabaseManager() as db:
+            db.save_forecasts(forecasts_pdf)
+            db.save_backtest(backtest_pdf)
+            db.save_model_metrics(
+                model_name="spark_gbt_forecaster",
+                split="test",
+                metrics_dict=metrics,
+                details={
+                    "lookback_days": LOOKBACK_DAYS,
+                    "forecast_days": FORECAST_DAYS,
+                    "feature_count": len(forecaster.feature_columns),
+                    "split_strategy": "purged_chronological_per_ticker",
+                },
             )
 
-            .collect()[0][0]
-        )
-
-        mpe *= 100
-        
-        metrics = {
-
-            "RMSE":
-            rmse,
-
-            "Validation_RMSE":
-            val_rmse,
-
-            "R2":
-            r2,
-
-            "MAE":
-            mae,
-
-            "MeanPctError":
-            mpe,
-
-            "train_rows":
-            train_df.count(),
-
-            "test_rows":
-            test_df.count()
-        }
-        
-        print(metrics)
-
-        return metrics
-
-    def predict_future(self, df, ticker, num_days=7):
-        """
-        Predict future stock prices
-
-        Args:
-            df: Spark DataFrame with historical data
-            ticker: Stock ticker
-            num_days: Number of days to predict
-
-        Returns:
-            Pandas DataFrame with predictions
-
-        TODO: Students - Implement prediction (10 points)
-
-        STEPS:
-        1. Filter data for specific ticker
-        2. Create lagged features
-        3. Get most recent features
-        4. Make prediction
-        5. Add realistic variation between days
-
-        IMPORTANT: Add 1% random variation to avoid same predictions
-        """
-        print(
-        f"Predicting {num_days} days for {ticker}"
-        )
-
-        ticker_df = (
-            df.filter(
-                col("Ticker") == ticker
-            )
-            .orderBy("Date")
-        )
-
-        lagged = (
-            self.create_lagged_features(
-                ticker_df
-            )
-        )
-
-        latest = (
-            lagged
-            .orderBy(
-                col("Date").desc()
-            )
-            .limit(1)
-        )
-
-        predictions = []
-
-        current = latest
-
-        for day in range(
-            num_days
-        ):
-
-            pred = (
-                self.pipeline_model
-                .transform(
-                    current
-                )
-                .select(
-                    "prediction"
-                )
-                .collect()[0][0]
-            )
-
-            # add small variation
-            pred *= np.random.uniform(
-                0.99,
-                1.01
-            )
-
-            predictions.append(
-                pred
-            )
-
-        last_date = (
-            ticker_df
-            .orderBy(
-                col("Date").desc()
-            )
-            .select(
-                "Date"
-            )
-            .collect()[0][0]
-        )
-
-        future_dates = [
-
-            last_date +
-            timedelta(
-                days=i+1
-            )
-
-            for i in range(
-                num_days
-            )
-        ]
-
-        out = pd.DataFrame({
-
-            "Date":
-            future_dates,
-
-            "Predicted_Close":
-            predictions
-        })
-
-        return out
-
-    def save_model(self, filepath):
-        """Save trained model"""
-        self.pipeline_model.write().overwrite().save(filepath)
-        print(f"Model saved: {filepath}")
-
-    def load_model(self, filepath):
-        """Load trained model"""
-        from pyspark.ml import PipelineModel
-        self.pipeline_model = PipelineModel.load(filepath)
-        print(f"Model loaded: {filepath}")
+        print("\nSample 7-Day Forecasts:")
+        print(forecasts_pdf[forecasts_pdf["day_ahead"].isin([1, 7])].to_string(index=False))
+        return metrics, forecasts_pdf
+    finally:
+        spark.stop()
 
 
 if __name__ == "__main__":
-    """
-    Test your forecaster
-
-    Usage: python ml_models/spark_gbt_forecaster.py
-    """
-    print("TODO: Implement and test Spark GBT Forecaster")
-    
-    from pyspark.sql import SparkSession
-
-    from config.config import (
-        PROCESSED_DATA_DIR,
-        MODEL_DIR
-    )
-
-    spark = (
-        SparkSession.builder
-        .appName(
-            "GBT"
-        )
-        .getOrCreate()
-    )
-
-    df = spark.read.parquet(
-        PROCESSED_DATA_DIR
-    )
-
-    model = SparkGBTForecaster(
-        spark
-    )
-
-    metrics = model.train(
-        df
-    )
-
-    model.save_model(
-        os.path.join(
-            MODEL_DIR,
-            "spark_gbt_forecaster"
-        )
-    )
-
-    print(metrics)
-
-    forecast = (
-        model.predict_future(
-            df,
-            ticker="AAPL",
-            num_days=7
-        )
-    )
-
-    print(
-        "\n7-Day Forecast:"
-    )
-
-    print(
-        forecast
-    )
-    
-    spark.stop()
+    run_gbt_training()

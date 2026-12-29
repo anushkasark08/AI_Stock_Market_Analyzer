@@ -67,6 +67,7 @@ $env:PYTHONUTF8="1"; .\venv\Scripts\python.exe sql_interface\database_manager.py
 
 # 4. Train ML Models (Spark GBT and Scikit-Learn)
 $env:PYTHONUTF8="1"; .\venv\Scripts\python.exe ml_models\spark_gbt_forecaster.py
+$env:PYTHONUTF8="1"; .\venv\Scripts\python.exe ml_models\investment_classifier.py
 
 # 5. Verify the Chatbot Logic (CLI Demo)
 $env:PYTHONUTF8="1"; .\venv\Scripts\python.exe chatbot_demo.py
@@ -85,22 +86,23 @@ $env:PYTHONUTF8="1"; streamlit run dashboard\dashboard_app.py
 Before committing and pushing this project to GitHub, ensure the following sanity checks are met:
 
 ### 1. `gitignore` Integrity
-Verify your `.gitignore` is populated to prevent committing large data files, models, binaries, and virtual environments. Ensure these lines exist:
+Verify your `.gitignore` excludes large/local-only artifacts (`venv/`, `hadoop/`, `data/stock_data/`, `data/*.parquet`, `data/models/spark_gbt_forecaster/`) while keeping the lightweight Streamlit Cloud deployment artifacts (`data/financial_data.db` and `data/models/investment_classifier.pkl`) tracked:
 ```text
 venv/
 __pycache__/
 *.pyc
-data/models/
-data/stock_data/
-data/*.db
-data/*.parquet
-*.log
-hadoop/
 .pytest_cache/
+data/stock_data/
+data/*.parquet
+data/models/spark_gbt_forecaster/
+!data/financial_data.db
+!data/models/
+!data/models/investment_classifier.pkl
+hadoop/
 ```
 
 ### 2. Clean Repository Check
-Run `git status`. You should **not** see any `.parquet` files, `.db` files, downloaded `.pkl` models, or the `hadoop/` folder staged for commit. Only `.py`, `.md`, and configuration files should be tracked.
+Run `git status`. You should **not** see `data/stock_data/`, `data/*.parquet`, `data/models/spark_gbt_forecaster/`, `venv/`, or `hadoop/` staged for commit. Only source files, `.streamlit/config.toml`, `data/financial_data.db`, and `data/models/investment_classifier.pkl` should be tracked.
 
 ### 3. Credential Check
 Ensure there are no hardcoded API keys or secrets in `config/config.py` or `data_collection/stock_downloader.py` (e.g. if you switch from `yfinance` to an authenticated API like Alpaca or Polygon).

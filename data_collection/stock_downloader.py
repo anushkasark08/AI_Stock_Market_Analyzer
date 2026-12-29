@@ -1,252 +1,143 @@
-"""
-Stock Data Downloader using Yahoo Finance API
+"""Stock Data Downloader using Yahoo Finance API."""
 
-STUDENT TASK (20 points):
-Implement functions to download historical stock data from Yahoo Finance
-
-WHAT YOU'LL LEARN:
-- API integration with yfinance
-- Error handling and data validation
-- File I/O operations
-- Data quality checks
-
-EXPECTED OUTPUT:
-- CSV files in data/stock_data/
-- Format: {TICKER}_stock_data.csv
-- Columns: Ticker, Date, Open, High, Low, Close, Volume
-- ~1254 rows per ticker (5 years daily data)
-"""
-
-import yfinance as yf
-import pandas as pd
-import os
-from datetime import datetime
 import sys
+from datetime import datetime
+from pathlib import Path
 
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from config.config import STOCK_DATA_DIR, DEFAULT_TICKERS, DEFAULT_START_DATE
+import pandas as pd
+import yfinance as yf
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from config.config import DEFAULT_START_DATE, DEFAULT_TICKERS, STOCK_DATA_DIR
 
 
 class StockDownloader:
-    """Downloads historical stock data from Yahoo Finance"""
+    """Downloads and validates historical OHLCV stock data from Yahoo Finance."""
+
+    REQUIRED_COLUMNS = ["Ticker", "Date", "Open", "High", "Low", "Close", "Volume"]
 
     def __init__(self, tickers=None, start_date=None, end_date=None):
-        """
-        Initialize downloader
-
-        TODO: Set tickers, dates, create output directory
-        """
         self.tickers = tickers or DEFAULT_TICKERS
         self.start_date = start_date or DEFAULT_START_DATE
-        self.end_date = end_date or datetime.now().strftime('%Y-%m-%d')
-        os.makedirs(STOCK_DATA_DIR, exist_ok=True)
+        self.end_date = end_date or datetime.now().strftime("%Y-%m-%d")
+        Path(STOCK_DATA_DIR).mkdir(parents=True, exist_ok=True)
 
     def download_stock_data(self, ticker):
-        """
-        Download data for ONE ticker
-
-        Args:
-            ticker: Stock symbol (e.g., 'AAPL')
-
-        Returns:
-            DataFrame with columns: Ticker, Date, Open, High, Low, Close, Volume
-
-        TODO (10 points):
-        1. Use yf.download(ticker, start=..., end=...)
-        2. Check if data is empty
-        3. Reset index to make Date a column
-        4. Add 'Ticker' column
-        5. Return DataFrame
-
-        HINT: yf.download returns DataFrame with Date as index
-        """
+        """Download historical OHLCV data for a single ticker."""
         print(f"Downloading {ticker}...")
-
         try:
-
             df = yf.download(
                 ticker,
                 start=self.start_date,
                 end=self.end_date,
                 progress=False,
                 threads=False,
-                auto_adjust=False
+                auto_adjust=False,
             )
 
-            if df.empty:
-                print(f"No data for {ticker}")
+            if df is None or df.empty:
+                print(f"No data returned for {ticker}")
                 return None
 
-            # flatten MultiIndex columns
-            if hasattr(df.columns, "levels"):
+            if isinstance(df.columns, pd.MultiIndex):
                 df.columns = df.columns.get_level_values(0)
 
-            df.reset_index(inplace=True)
-
-# normalize date column
-            df.rename(
-                columns={
-                    "index": "Date",
-                    "Datetime": "Date"
-                },
-                inplace=True
-            )
-
+            df = df.reset_index()
+            df = df.rename(columns={"index": "Date", "Datetime": "Date"})
+            df["Date"] = pd.to_datetime(df["Date"]).dt.strftime("%Y-%m-%d")
             df["Ticker"] = ticker
 
-            cols = [
-                "Ticker",
-                "Date",
-                "Open",
-                "High",
-                "Low",
-                "Close",
-                "Volume"
-            ]
+            for col_name in ["Open", "High", "Low", "Close", "Volume"]:
+                df[col_name] = pd.to_numeric(df[col_name], errors="coerce")
 
-            return df[cols]
-
-        except Exception as e:
-
-            print(f"Failed {ticker}: {e}")
-
+            df = df[self.REQUIRED_COLUMNS].sort_values("Date").drop_duplicates(subset=["Date"])
+            return df.reset_index(drop=True)
+        except Exception as exc:
+            print(f"Failed to download {ticker}: {exc}")
             return None
 
     def download_all(self):
-        """
-        Download data for ALL tickers
-
-        Returns:
-            dict: {ticker: DataFrame}
-
-        TODO (5 points):
-        1. Loop through self.tickers
-        2. Call download_stock_data() for each
-        3. Store in dictionary
-        4. Handle failures gracefully
-        """
+        """Download historical data for all configured tickers."""
         stock_data = {}
-
         for ticker in self.tickers:
-            try:
-                df = self.download_stock_data(ticker)
-
-                if df is not None:
-                    stock_data[ticker] = df
-
-            except Exception as e:
-                print(f"Error {ticker}: {e}")
-
+            df = self.download_stock_data(ticker)
+            if df is not None and not df.empty:
+                stock_data[ticker] = df
         return stock_data
 
     def save_to_csv(self, stock_data):
-        """
-        Save all data to CSV files
-
-        Args:
-            stock_data: dict of {ticker: DataFrame}
-
-        TODO (3 points):
-        1. Loop through stock_data
-        2. Create filename: f"{ticker}_stock_data.csv"
-        3. Save: df.to_csv(filepath, index=False)
-        """
+        """Persist downloaded DataFrames as per-ticker CSV files."""
+        saved_paths = []
         for ticker, df in stock_data.items():
-
-            filepath = os.path.join(
-                STOCK_DATA_DIR,
-                f"{ticker}_stock_data.csv"
-            )
-
+            filepath = Path(STOCK_DATA_DIR) / f"{ticker}_stock_data.csv"
             df.to_csv(filepath, index=False)
-
+            saved_paths.append(filepath)
             print(f"Saved {filepath}")
+        return saved_paths
 
-    def validate_data(self, stock_data):
-        """
-        Validate data quality
+    def validate_data(self, stock_data, min_rows=200):
+        """Validate downloaded stock data quality across all tickers."""
+        if not stock_data:
+            print("Validation failed: no stock datasets to validate.")
+            return False
 
-        Args:
-            stock_data: dict of DataFrames
+        critical = ["Open", "High", "Low", "Close", "Volume"]
 
-        Returns:
-            bool: True if all valid
-
-        TODO (2 points):
-        Check for:
-        - Minimum 200 rows
-        - No missing values in critical columns
-        - No duplicate dates
-        - Positive prices
-        - No extreme outliers (>50% daily change)
-        """
         for ticker, df in stock_data.items():
-
-            if len(df) < 200:
-                print(f"{ticker}: fewer than 200 rows")
+            if df is None or df.empty:
+                print(f"{ticker}: empty DataFrame")
                 return False
-            
-            if len(df) < 1000:
-                print("Unexpected row count")
 
-            critical = [
-                "Open",
-                "High",
-                "Low",
-                "Close",
-                "Volume"
-            ]
+            missing_cols = [c for c in self.REQUIRED_COLUMNS if c not in df.columns]
+            if missing_cols:
+                print(f"{ticker}: missing columns {missing_cols}")
+                return False
+
+            if len(df) < min_rows:
+                print(f"{ticker}: fewer than {min_rows} rows ({len(df)})")
+                return False
 
             if df[critical].isnull().any().any():
-                print(
-                    f"{ticker}: missing values"
-                )
+                print(f"{ticker}: missing values in critical columns")
                 return False
 
             if df["Date"].duplicated().any():
-                print(
-                    f"{ticker}: duplicate dates"
-                )
+                print(f"{ticker}: duplicate dates detected")
                 return False
 
-            if (df[["Open","High","Low","Close"]] <= 0).any().any():
+            if (df[["Open", "High", "Low", "Close"]] <= 0).any().any():
+                print(f"{ticker}: non-positive prices detected")
                 return False
 
-        returns = df["Close"].pct_change().abs()
+            if (df["Volume"] < 0).any():
+                print(f"{ticker}: negative volume detected")
+                return False
 
-        if (returns > 0.5).any():
-            print(f"{ticker}: extreme daily move")
-            return False
+            returns = df["Close"].pct_change().abs().dropna()
+            if (returns > 0.5).any():
+                max_move = returns.max()
+                print(f"{ticker}: extreme daily move detected ({max_move:.2%})")
+                return False
+
+        return True
 
 
 def run_data_collection():
-    """
-    Main function - orchestrates download process
-
-    TODO:
-    1. Create StockDownloader()
-    2. Call download_all()
-    3. Call validate_data()
-    4. Call save_to_csv()
-    5. Print summary
-    """
-    print("="*60)
+    """Orchestrate stock download, validation, and CSV export."""
+    print("=" * 60)
     print("STOCK DATA COLLECTION")
-    print("="*60)
+    print("=" * 60)
 
     downloader = StockDownloader()
-
     stock_data = downloader.download_all()
 
-    valid = downloader.validate_data(stock_data)
-
-    if not valid:
-        print(" ")
-        return
+    if not downloader.validate_data(stock_data):
+        print("Data validation failed. Aborting CSV export.")
+        return None
 
     downloader.save_to_csv(stock_data)
-
-    print("Done")
+    print(f"Collection complete for {len(stock_data)} tickers.")
+    return stock_data
 
 
 if __name__ == "__main__":
